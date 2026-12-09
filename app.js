@@ -94,9 +94,19 @@ let visibleSection = false;
 let diagramObserver;
 let mediaObserver;
 let quiz = null;
-let cardIndex = 0;
+const cardTopics = ['bewerbung','anschreiben','anrede','email','lebenslauf','test','das'];
+const cards = cardTopics.flatMap(topic => [
+  ...flashes.flatMap(([prompt,answer,page],i) =>
+    mod(topic).pages.includes(page) ? [{id:String(i), topic, page, prompt, answer:[[answer,false]]}] : []),
+  ...pdfFlashcards.filter(card=>card.topic===topic)
+]);
+let cardId = cards[0].id;
 let revealed = false;
-let cardFilter = 'Alle';
+let cardTopic = 'all';
+let cardSource = 'all';
+let openCardsOnly = false;
+let cardMode = 'practice';
+let cardSearch = '';
 let recentExam = null;
 let recentReview = '';
 let menuOpen = false;
@@ -192,7 +202,7 @@ function home() {
   ${modulesTitle('Lernmodule','Wähle ein Thema und lerne in deinem Tempo.',`<a href="#module" class="text-link">Alle Module ${icon('arrow')}</a>`)}
   <div class="cards home-cards">${modules.slice(0,4).map(card).join('')}</div>
   ${modulesTitle('Wissen festigen','')}
-  <div class="quick-grid">${quick('Lernkarten','Begriffe und Regeln wiederholen','kartei','layers')}${quick('Prüfungssimulation','Aufgaben aus dem Einstellungstest bearbeiten','tests','target')}</div>`;
+  <div class="quick-grid">${quick('Lernkarten','Prüfungsstoff und Original-Lösungen wiederholen','kartei','layers')}${quick('Prüfungssimulation','Aufgaben aus dem Einstellungstest bearbeiten','tests','target')}</div>`;
 }
 function moduleList() {
   main.innerHTML = pageIntro('Lernmodule','Sieben Themen aus den Deutsch-Arbeitsblättern. Zu jedem Modul gehören eine visuelle Erklärung, Übungen und die Originalseiten.')+
@@ -217,7 +227,7 @@ function modulePage(m) {
     ${m.writing ? writingPanel(m) : ''}
     ${worksheetPanels(m.id)}
     ${bluePanels(m)}
-    </div><aside class="panel module-aside" aria-label="Material zum Modul"><img src="assets/images/${m.id}-studio.webp" width="687" height="423" loading="lazy" alt="${moduleArt[m.id]}"><h2>Arbeitsblätter</h2><p>Originale aus dem Schulmaterial</p><div class="page-links">${sources}</div><div class="module-jumps"><a class="source" href="#module/${m.id}/medien">${icon('play')} Video und Hörfassung</a>${blueReference(m.pages.find(page=>bluePages[page]?.lesson===m.id), 'Blaue Original-Lösungen')}</div>
+    </div><aside class="panel module-aside" aria-label="Material zum Modul"><img src="assets/images/${m.id}-studio.webp" width="687" height="423" loading="lazy" alt="${moduleArt[m.id]}"><h2>Arbeitsblätter</h2><p>Originale aus dem Schulmaterial</p><div class="page-links">${sources}</div><div class="module-jumps"><a class="source" href="#module/${m.id}/medien">${icon('play')} Video und Hörfassung</a><a class="source" href="#kartei/${m.id}">${icon('layers')} Lernkarten zum Thema</a>${blueReference(m.pages.find(page=>bluePages[page]?.lesson===m.id), 'Blaue Original-Lösungen')}</div>
     ${extra? `<details><summary>Externe Ergänzung</summary><p><a class="source" href="${extra[2]}" target="_blank" rel="noopener">${extra[0]} ${icon('external')}</a></p><p class="muted">${extra[1]}</p></details>`:''}</aside></div>`;
   drawSteps();
   if (m.id==='lebenslauf') drawTimeline('forward');
@@ -482,31 +492,82 @@ function examResults(e) {
     ${e.items.map((item,i)=>`<div class="note"><h3>${esc(item.prompt)}</h3><div class="result ${checks[i]?'':'wrong'}"><strong>${checks[i]?'Richtig.':'Lösung: '+esc(solution(item))+'.'}</strong> ${esc(item.reason)}</div><p>Deine Antwort: ${esc(item.options ? (item.options[answers[i]] || 'Keine Antwort') : (answers[i] || 'Feld leer gelassen'))}</p>${pRef(item.page)} ${blueReference(item.page,'Original-Lösung',e.id==='schreibweise'?Number(i>2):Number(e.id==='satz'))}</div>`).join('')}
     <div class="row-actions">${btn('Erneut starten','restart-exam','secondary','replay')}${link('Fehleranalyse','fehleranalyse','primary')}</div></section>`;
 }
+function cardsInScope() {
+  return cards.filter(card=>
+    (cardTopic==='all'||card.topic===cardTopic) &&
+    (cardSource==='all'||cardSource===(card.group==null?'basics':'pdf')) &&
+    (!openCardsOnly||!state.cards[card.id])
+  );
+}
+const cardCountKnown = () => cards.filter(card=>state.cards[card.id]).length;
+const cardAnswerText = card => card.answer.map(([text])=>text).join('');
+function renderCardAnswer(card) {
+  const marks = card.answer.map(([text,underlined])=>underlined?`<u>${esc(text)}</u>`:esc(text)).join('');
+  return `<span class="card-text">${marks}</span>${card.note?`<span class="card-note">${esc(card.note)}</span>`:''}`;
+}
+function referenceCards() {
+  const container = document.querySelector('#card-reference');
+  if (!container) return;
+  const query = cardSearch.trim().toLocaleLowerCase('de');
+  const results = cardsInScope().filter(card=>[
+    mod(card.topic).card, card.section, card.prompt, cardAnswerText(card), card.note, 'S. '+fmt(card.page)
+  ].filter(Boolean).join(' ').toLocaleLowerCase('de').includes(query));
+  container.innerHTML = results.length ? cardTopics.map(topic=>{
+    const group = results.filter(card=>card.topic===topic);
+    if (!group.length) return '';
+    return `<section class="panel reference-topic"><h2>${mod(topic).card} <span class="tag">${group.length}</span></h2>
+      ${group.map(card=>`<details class="reference-card"><summary><span class="card-text">${esc(card.prompt)}</span><span class="muted">S. ${fmt(card.page)}</span></summary>
+        <div class="reference-answer">${renderCardAnswer(card)}<div class="row-actions">${pRef(card.page)}${card.group==null?'':blueReference(card.page,'Original-Lösung',card.group)}</div></div></details>`).join('')}</section>`;
+  }).join('') : '<p class="panel">Keine Karten passen zu deiner Suche oder den gewählten Filtern.</p>';
+  document.querySelector('#card-result-count').textContent = results.length+' Treffer';
+}
 function cardsPage(restoreFocus='') {
-  const choices = flashes.map((_,i)=>i).filter(i=>cardFilter==='Alle'||!state.cards[i]||i===cardIndex);
-  const idx = choices.includes(cardIndex)?cardIndex:choices[0];
-  const count = Object.values(state.cards).filter(Boolean).length;
-  const item = flashes[idx];
-  main.innerHTML = pageIntro('Lernkarten','Wiederhole Begriffe und Regeln aus den Arbeitsblättern. Decke die Lösung auf und schätze dich selbst ein.')+
-    `<section class="panel"><div class="quiz-head"><span class="tag">${count} von ${flashes.length} gewusst</span><button class="filter" type="button" data-do="card-filter" aria-pressed="${cardFilter!=='Alle'}">Offene Karten</button></div>
-    ${!item ? '<p>Du hast alle Karten als gewusst markiert.</p>' : `
-    <div class="quiz-head" style="margin-top:12px"><span>${item[3]} · Karte ${choices.indexOf(idx)+1} / ${choices.length}</span>${pRef(item[2])}</div>
-    <div class="study-layout"><img src="assets/images/kartei-studio.webp" width="687" height="423" alt="Gestapelte Lernkarten mit Fragezeichen" loading="lazy"><button class="study-card ${revealed?'revealed':''}" type="button" data-do="flip-card" aria-label="${esc((revealed?'Antwort: ':'Frage: ')+(revealed?item[1]:item[0])+(revealed?' · Frage anzeigen':' · Antwort anzeigen'))}">${esc(revealed?item[1]:item[0])}</button></div>
-    <div class="row-actions">${btn('Vorherige','card-prev','ghost','back')}${btn(revealed?'Frage anzeigen':'Antwort zeigen','flip-card','secondary')}${btn('Nächste','card-next','ghost','arrow')}</div>
-    ${revealed?`<div class="row-actions form-actions">${btn('Noch üben','card-repeat')}${btn('Gewusst','card-known','primary','check')}</div>`:''}`}
-    </section>`;
-  if (item) cardIndex = idx;
-  if (restoreFocus) main.querySelector(restoreFocus)?.focus();
+  const choices = cardsInScope();
+  const item = choices.find(card=>card.id===cardId) || choices[0];
+  if (item?.id!==cardId) { cardId = item?.id; revealed = false; }
+  const known = cardCountKnown();
+  const topics = [['all','Alle Themen'], ...cardTopics.map(id=>[id,mod(id).card])];
+  main.innerHTML = pageIntro('Lernkarten','Übe nach Thema oder schlage die Lösungen aus dem Prüfungsstoff nach.')+
+    `<section class="panel card-controls" aria-label="Lernkarten auswählen">
+      <div class="card-controls-header"><p>${cards.length} Karten · ${pdfFlashcards.length} Original-Lösungen · ${known} gewusst</p>
+        <div class="pills" aria-label="Ansicht">
+          <button type="button" class="filter" data-do="card-mode" data-value="practice" aria-pressed="${cardMode==='practice'}">Üben</button>
+          <button type="button" class="filter" data-do="card-mode" data-value="reference" aria-pressed="${cardMode==='reference'}">Nachschlagen</button>
+        </div></div>
+      <div class="card-filters">
+        <label for="card-topic">Thema</label><select class="answer-input" id="card-topic">
+          ${topics.map(([id,label])=>`<option value="${id}" ${id===cardTopic?'selected':''}>${esc(label)} (${id==='all'?cards.length:cards.filter(card=>card.topic===id).length})</option>`).join('')}
+        </select>
+        <label for="card-source">Kartentyp</label><select class="answer-input" id="card-source">
+          ${[['all','Alle Karten'],['pdf','Original-Lösungen'],['basics','Grundwissen']].map(([id,label])=>`<option value="${id}" ${id===cardSource?'selected':''}>${label}</option>`).join('')}
+        </select>
+        <button class="filter" type="button" data-do="card-filter" aria-pressed="${openCardsOnly}">Offene Karten</button>
+      </div>
+      ${cardMode==='reference'?`<div class="card-search"><label for="card-search">Fragen und Lösungen durchsuchen</label><input id="card-search" class="answer-input" type="search" value="${esc(cardSearch)}" placeholder="z. B. Lebenslauf, Kaffeekochen oder S. 21"><p id="card-result-count" class="muted" role="status"></p></div>`:''}
+    </section>
+    ${cardMode==='reference'?'<div id="card-reference"></div>':`<section class="panel">
+    ${!item ? '<p>Für diese Auswahl sind keine Karten offen. Wähle ein anderes Thema oder passe den Filter an.</p>' : `
+      <div class="card-controls-header"><span class="tag">Karte ${choices.indexOf(item)+1} / ${choices.length}</span>
+        <div class="row-actions">${pRef(item.page)}${item.group==null?'':blueReference(item.page,'Original-Lösung',item.group)}</div></div>
+      <p class="card-section-label">${esc(mod(item.topic).card)}${item.section?' · '+esc(item.section):''}${state.cards[item.id]?' · Gewusst':''}</p>
+      <div class="study-layout"><img src="assets/images/kartei-studio.webp" width="687" height="423" alt="Gestapelte Lernkarten mit Fragezeichen" loading="lazy">
+        <button class="study-card ${revealed?'revealed':''}" type="button" data-do="flip-card"><span class="card-side">${revealed?'Antwort · Frage anzeigen':'Frage · Antwort anzeigen'}</span>${revealed?renderCardAnswer(item):`<span class="card-text">${esc(item.prompt)}</span>`}</button></div>
+      <div class="row-actions">${btn('Vorherige','card-prev','ghost','back')}${btn(revealed?'Frage anzeigen':'Antwort zeigen','flip-card','secondary')}${btn('Nächste','card-next','ghost','arrow')}</div>
+      ${revealed?`<div class="row-actions form-actions">${btn('Noch üben','card-repeat')}${btn('Gewusst','card-known','primary','check')}</div>`:''}`}
+    </section>`}`;
+  if (cardMode==='reference') referenceCards();
+  if (restoreFocus) (main.querySelector(restoreFocus)||main.querySelector('#card-topic')).focus({preventScroll:true});
 }
 function moveCard(direction) {
-  const indices = flashes.map((_,i)=>i).filter(i=>cardFilter==='Alle'||!state.cards[i]||i===cardIndex);
-  cardIndex = indices[num(indices.length,indices.indexOf(cardIndex)+direction)];
+  const choices = cardsInScope();
+  const index = choices.findIndex(card=>card.id===cardId);
+  cardId = choices[num(choices.length,index+direction)]?.id;
   revealed = false;
 }
 function progressPage() {
   const stats = Object.values(state.results);
   main.innerHTML = pageIntro('Lernfortschritt','Hier siehst du deine bearbeiteten Module, beantworteten Fragen und gewussten Lernkarten.')+
-    `<div class="stat-grid">${[[progressCount()+'/'+modules.length,'Module abgeschlossen'],[stats.length,'Aufgaben bearbeitet'],[Object.values(state.cards).filter(Boolean).length+'/'+flashes.length,'Karten gewusst']].map(([n,l])=>`<div class="panel"><span class="stat-number">${n}</span>${l}</div>`).join('')}</div>
+    `<div class="stat-grid">${[[progressCount()+'/'+modules.length,'Module abgeschlossen'],[stats.length,'Aufgaben bearbeitet'],[cardCountKnown()+'/'+cards.length,'Karten gewusst']].map(([n,l])=>`<div class="panel"><span class="stat-number">${n}</span>${l}</div>`).join('')}</div>
     <div class="list-panels">${modules.map(m=>`<section class="panel"><div class="quiz-head"><div><h2>${m.card}</h2><p class="muted">${m.quiz.filter((_,i)=>state.results[quizKey(m.id,i)]?.ok).length} von ${m.quiz.length} zuletzt richtig</p></div>
     ${link(state.complete[m.id]?'Abgeschlossen':'Zum Modul','module/'+m.id,'secondary',state.complete[m.id]?'check':'arrow')}</div></section>`).join('')}</div><p id="save-info" class="muted">${storageAvailable?'Der Lernstand wird in diesem Browser gespeichert.':'Speichern ist in diesem Browserfenster nicht verfügbar.'}</p>`;
 }
@@ -622,7 +683,10 @@ function render(moveFocus=false) {
   } else if (section==='uebungen') practiceList();
   else if (section==='tests'&&e) examPage(e);
   else if (section==='tests') examList();
-  else if (section==='kartei') cardsPage();
+  else if (section==='kartei') {
+    cardTopic = cardTopics.includes(id) ? id : 'all';
+    cardsPage();
+  }
   else if (section==='fortschritt') progressPage();
   else if (section==='fehleranalyse'&&e&&e.items[detail]) reviewExam(e,Number(detail));
   else if (section==='fehleranalyse') errorsPage();
@@ -710,24 +774,28 @@ document.addEventListener('click', event => {
       quiz=null; practicePage(m); document.querySelector('#quiz-prompt')?.focus(); break;
     case 'start-exam':
     case 'restart-exam': startExam(e); break;
+    case 'card-mode':
+      cardMode=value; revealed=false; cardsPage('[data-do="card-mode"][data-value="'+value+'"]'); break;
     case 'card-filter':
-      cardFilter=cardFilter==='Alle'?'Offene':'Alle';
-      if (cardFilter==='Offene'&&state.cards[cardIndex]) cardIndex=flashes.findIndex((_,i)=>!state.cards[i]);
-      revealed=false; cardsPage('[data-do="card-filter"]'); break;
+      openCardsOnly=!openCardsOnly; revealed=false; cardsPage('[data-do="card-filter"]'); break;
     case 'flip-card':
       revealed=!revealed; cardsPage('.study-card'); break;
     case 'card-prev':
     case 'card-next':
       moveCard(action==='card-next'?1:-1); cardsPage('[data-do="'+action+'"]'); break;
     case 'card-known':
-    case 'card-repeat':
-      state.cards[cardIndex]=action==='card-known';
-      if (cardFilter==='Offene'&&action==='card-known') {
-        const open = flashes.map((_,i)=>i).filter(i=>!state.cards[i]);
-        cardIndex=open.find(i=>i>cardIndex) ?? open[0] ?? -1;
+    case 'card-repeat': {
+      const choices = cardsInScope();
+      const position = choices.findIndex(card=>card.id===cardId);
+      if (position<0) break;
+      state.cards[cardId]=action==='card-known';
+      if (openCardsOnly&&action==='card-known') {
+        const remaining = cardsInScope();
+        cardId = remaining[position % remaining.length]?.id;
         revealed=false;
       } else moveCard(1);
       save(); cardsPage('.study-card'); break;
+    }
   }
 });
 document.addEventListener('submit', event => {
@@ -752,6 +820,7 @@ document.addEventListener('submit', event => {
   }
 });
 document.addEventListener('input', ({target})=>{
+  if (target.id==='card-search') { cardSearch=target.value; referenceCards(); }
   if (target.dataset.draft) {
     state.drafts[target.dataset.draft]=target.value;
     save();
@@ -771,6 +840,12 @@ document.addEventListener('play', ({target})=>{
   if (target.matches('video')) document.querySelector('audio')?.pause();
 }, true);
 document.addEventListener('change', ({target})=>{
+  if (target.id==='card-topic'||target.id==='card-source') {
+    if (target.id==='card-topic') cardTopic=target.value;
+    else cardSource=target.value;
+    revealed=false;
+    cardsPage('#'+target.id);
+  }
   if (target.dataset.criterion) { state.checks[target.dataset.criterion]=target.checked; save(); }
 });
 document.addEventListener('reset', ({target})=>{
