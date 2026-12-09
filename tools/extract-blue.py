@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import fitz
+from flashcards import make_cards
 
 root = Path(__file__).resolve().parents[1]
 pdf = fitz.open(next((root / 'assets/source').glob('*.pdf')))
@@ -75,6 +76,7 @@ joined = {
 
 inventory = {}
 audit = []
+flashcards = []
 for number, page in enumerate(pdf, 1):
     assert not page.get_images() and not list(page.annots()), number
     lines = []
@@ -94,7 +96,9 @@ for number, page in enumerate(pdf, 1):
     mark_count = 0
     count = 0
     sections = []
+    entries = {}
     for title, start, end, x_min, x_max, flow in regions:
+        group = len(sections)
         selected = [(i, line) for i, line in enumerate(lines)
                     if start <= line['bbox'][1] < end and x_min <= line['bbox'][0] < x_max]
         selected.sort(key=lambda item: (round(item[1]['bbox'][1]),item[1]['bbox'][0]))
@@ -106,6 +110,9 @@ for number, page in enumerate(pdf, 1):
                 assert i not in shown, (number, title, i)
                 shown.add(i)
             parts = []
+            same_row = last_y is not None and abs(y-last_y)<1.5
+            row_index = len(rows)-1 if same_row else len(rows)
+            part_offset = len(rows[-1][1])+1 if same_row else 0
             for s in line['spans']:
                 text = s['text'].replace('\x00 ', '')
                 if s['color'] != blue:
@@ -122,10 +129,12 @@ for number, page in enumerate(pdf, 1):
                                  and abs(m['rect'].y0 - ey) < 4 for m in marks)
                 mark_count += underlined
                 mark_column = ('R' if bx < 500 else 'F') if number == 22 and text == 'X' else ''
+                entry = ('group',key) if key is not None else ('item',group,i,len(parts))
+                entries.setdefault(entry, []).append((group,row_index,part_offset+len(parts),text,underlined,mark_column))
                 parts.append([text, underlined, mark_column])
             if number == 22 and title.startswith('Richtig') and 480 < x and all(isinstance(part,str) for part in parts):
                 continue
-            if last_y is not None and abs(y-last_y)<1.5:
+            if same_row:
                 rows[-1][1].extend(['   ',*parts])
             else:
                 new_paragraph = last_y is None or y-last_y > 17
@@ -136,9 +145,14 @@ for number, page in enumerate(pdf, 1):
         (lines[i]['bbox'], ''.join(s['text'] for s in lines[i]['spans'])) for i in found - shown])
     assert mark_count == len(marks), (number,mark_count,len(marks))
     inventory[number] = {'lesson':lesson,'count':count,'underlines':mark_count,'sections':sections}
+    cards = make_cards(number,lesson,sections,entries)
+    assert len(cards)==count, number
+    assert sum(underlined for card in cards for _,underlined in card['answer'])==mark_count, number
+    flashcards.extend(cards)
     audit.append((number,count,mark_count,', '.join(title for title,*_ in regions)))
 
 (root / 'blue-content.js').write_text('const bluePages = ' + json.dumps(inventory,ensure_ascii=False,indent=2) + ';\n', encoding='utf-8')
+(root / 'pdf-flashcards.js').write_text('const pdfFlashcards = ' + json.dumps(flashcards,ensure_ascii=False,separators=(',',':')) + ';\n', encoding='utf-8')
 header = '''# Prüfprotokoll der blauen PDF-Einträge
 
 Geprüft wurde die mitgelieferte Schulfassung „Deutsch · Arbeitsblätter 01 / 25 bis 25 / 25“. Alle 25 Seiten wurden nach sichtbarem blauen Text und blauen Markierungen geprüft. Die PDF enthält keine eingebetteten Bilder oder separaten Anmerkungen.
